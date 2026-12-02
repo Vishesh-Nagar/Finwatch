@@ -116,7 +116,9 @@ This repo contains a pre-configured [`render.yaml`](./render.yaml) blueprint:
    - `GEMINI_API_KEY`
    - `SPREADSHEET_ID`
    - `GOOGLE_SERVICE_ACCOUNT_JSON`: Paste the entire content of `credentials.json` as a single-line JSON string.
-6. Click **Apply**. Render will build and run the Docker worker 24/7!
+6. Click **Apply**. Render will build and deploy the bot.
+
+On Render, the bot requests its own health endpoint every 12 minutes to help prevent a Free web service from spinning down due to inactivity. Render provides the service URL automatically. Keeping a Free service active consumes its monthly instance hours; upgrading to a paid instance is the reliable way to avoid Free-plan spin-down.
 
 ---
 

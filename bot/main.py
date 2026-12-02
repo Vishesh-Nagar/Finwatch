@@ -1,6 +1,11 @@
+import asyncio
 import io
 import logging
+import os
 from typing import Optional
+from urllib.error import URLError
+from urllib.request import urlopen
+
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode, ChatAction
 from telegram.ext import (
@@ -23,6 +28,8 @@ logging.basicConfig(
     level=logging.INFO
 )
 logger = logging.getLogger("FinwatchBot")
+
+KEEP_ALIVE_INTERVAL_SECONDS = 12 * 60
 
 # Initialize global managers
 session_manager = SessionManager(ttl_seconds=300)
@@ -299,9 +306,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         logger.error(f"Error handling follow-up text: {e}")
         await update.message.reply_text(f"❌ Failed to update transaction: {str(e)}")
 
-import asyncio
-import os
-
 async def start_health_server(port: int) -> None:
     """Lightweight HTTP server on $PORT for Render health checks."""
     async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -325,12 +329,37 @@ async def start_health_server(port: int) -> None:
     async with server:
         await server.serve_forever()
 
+def ping_health_endpoint(url: str) -> None:
+    with urlopen(url, timeout=10) as response:
+        if response.status != 200:
+            raise URLError(f"Health endpoint returned HTTP {response.status}")
+
+async def keep_service_awake(url: str) -> None:
+    while True:
+        await asyncio.sleep(KEEP_ALIVE_INTERVAL_SECONDS)
+        try:
+            await asyncio.to_thread(ping_health_endpoint, url)
+            logger.debug("Render keep-alive request succeeded.")
+        except (OSError, TimeoutError, URLError) as e:
+            logger.warning("Render keep-alive request to %s failed: %s", url, e)
+
 async def post_init(application: Application) -> None:
     """Spawns HTTP health server if PORT environment variable is provided."""
     port_env = os.getenv("PORT")
     if port_env and port_env.strip().isdigit():
         port = int(port_env.strip())
         asyncio.create_task(start_health_server(port))
+
+    external_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    if external_url:
+        application.create_task(
+            keep_service_awake(external_url.rstrip("/") + "/"),
+            name="render-keep-alive",
+        )
+        logger.info(
+            "Render keep-alive enabled; pinging the service every %d minutes.",
+            KEEP_ALIVE_INTERVAL_SECONDS // 60,
+        )
 
 def main() -> None:
     token = Config.TELEGRAM_BOT_TOKEN
