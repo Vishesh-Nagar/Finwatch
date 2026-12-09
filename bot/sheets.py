@@ -15,11 +15,13 @@ SHEET_COLUMNS = [
     "UPI Ref / UTR",
     "Debited Account",
     "Notes",
-    "Telegram Msg ID"
+    "Telegram Msg ID",
+    "Received Share"
 ]
 
-CATEGORY_COL_INDEX = 6   # Column F (1-indexed)
-NOTES_COL_INDEX = 10     # Column J (1-indexed)
+CATEGORY_COL_INDEX = 6       # Column F (1-indexed)
+NOTES_COL_INDEX = 10         # Column J (1-indexed)
+RECEIVED_SHARE_COL_INDEX = 12  # Column L (1-indexed)
 
 class SheetsManager:
     def __init__(self, credentials_dict: Dict[str, Any], spreadsheet_id: str, sheet_name: str = "Transactions"):
@@ -57,7 +59,7 @@ class SheetsManager:
             worksheet.append_row(SHEET_COLUMNS)
             worksheet.freeze(rows=1)
             # Apply bold formatting to header row
-            worksheet.format("A1:K1", {"textFormat": {"bold": True}})
+            worksheet.format("A1:L1", {"textFormat": {"bold": True}})
 
     def is_duplicate_ref(self, upi_ref_id: Optional[str]) -> bool:
         """Checks if a UPI Ref ID / UTR is already recorded in the sheet."""
@@ -89,7 +91,8 @@ class SheetsManager:
             details.upi_ref_id or "",
             details.debited_account or "",
             details.notes or "",
-            str(telegram_msg_id)
+            str(telegram_msg_id),
+            0.0
         ]
 
         ws.append_row(row, value_input_option="USER_ENTERED")

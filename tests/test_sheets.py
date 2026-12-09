@@ -24,6 +24,7 @@ def test_sheets_manager_headers_and_append():
     # Test worksheet retrieval and header setup
     ws = sm.get_worksheet()
     mock_ws.append_row.assert_any_call(SHEET_COLUMNS)
+    mock_ws.format.assert_called_with("A1:L1", {"textFormat": {"bold": True}})
 
     # Test appending a transaction
     details = TransactionDetails(
@@ -38,6 +39,9 @@ def test_sheets_manager_headers_and_append():
 
     row_idx = sm.append_transaction(details, telegram_msg_id=101)
     assert row_idx == 2  # col_values length returned 2
+    appended_row = mock_ws.append_row.call_args_list[-1][0][0]
+    assert len(appended_row) == 12
+    assert appended_row[11] == 0.0
 
     # Test category update
     sm.update_category(row_index=2, new_category="Sports")
