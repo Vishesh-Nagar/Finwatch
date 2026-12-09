@@ -8,6 +8,7 @@ from urllib.request import urlopen
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode, ChatAction
+from telegram.error import Conflict
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -361,6 +362,16 @@ async def post_init(application: Application) -> None:
             KEEP_ALIVE_INTERVAL_SECONDS // 60,
         )
 
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Logs Telegram errors cleanly, suppressing noisy tracebacks for transient deploy Conflicts."""
+    if isinstance(context.error, Conflict):
+        logger.warning(
+            "Telegram polling conflict (another instance active or deploy overlap): %s",
+            context.error,
+        )
+        return
+    logger.error("Unhandled Telegram bot error:", exc_info=context.error)
+
 def main() -> None:
     token = Config.TELEGRAM_BOT_TOKEN
     if not token:
@@ -382,6 +393,9 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
     app.add_handler(CallbackQueryHandler(handle_callback_query))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+
+    # Errors
+    app.add_error_handler(error_handler)
 
     # Start long-polling
     logger.info("Bot is running in polling mode. Press Ctrl+C to stop.")

@@ -2,6 +2,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from telegram import Update, User, Message, Chat, CallbackQuery
 from telegram.constants import ParseMode
+from telegram.error import Conflict
 from bot.main import (
     cmd_start,
     cmd_id,
@@ -9,6 +10,7 @@ from bot.main import (
     cmd_help,
     handle_callback_query,
     handle_text,
+    error_handler,
     build_category_keyboard,
     session_manager
 )
@@ -124,3 +126,23 @@ async def test_handle_callback_query():
 
         mock_sm.update_category.assert_called_with(8, "Sports")
         query.edit_message_text.assert_called_once()
+
+@pytest.mark.asyncio
+async def test_error_handler_conflict_logs_warning():
+    context = MagicMock()
+    context.error = Conflict("terminated by other getUpdates request")
+
+    with patch("bot.main.logger") as mock_logger:
+        await error_handler(None, context)
+        mock_logger.warning.assert_called_once()
+        mock_logger.error.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_error_handler_other_logs_error():
+    context = MagicMock()
+    context.error = RuntimeError("boom")
+
+    with patch("bot.main.logger") as mock_logger:
+        await error_handler(None, context)
+        mock_logger.error.assert_called_once()
+        mock_logger.warning.assert_not_called()
