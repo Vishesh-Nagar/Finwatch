@@ -1,65 +1,111 @@
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+import json
+from http import HTTPStatus
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from tornado.testing import AsyncHTTPTestCase
 
-from bot.main import KEEP_ALIVE_INTERVAL_SECONDS, keep_service_awake, ping_health_endpoint, post_init
+from bot.config import Config
+from bot.main import create_webhook_app, run_webhook_server
 
 
-def test_ping_health_endpoint():
-    response = MagicMock()
-    response.status = 200
-    mock_urlopen = MagicMock()
-    mock_urlopen.return_value.__enter__.return_value = response
+class TestWebhookAndHealthEndpoints(AsyncHTTPTestCase):
+    def get_app(self):
+        self.mock_bot = MagicMock()
+        self.mock_bot.defaults = None
+        self.mock_app = MagicMock()
+        self.mock_app.bot = self.mock_bot
+        self.mock_app.update_queue = AsyncMock()
+        self.mock_app.update_queue.put = AsyncMock()
+        return create_webhook_app(self.mock_app, secret_token="test-secret")
 
-    with patch("bot.main.urlopen", mock_urlopen):
-        ping_health_endpoint("https://finwatch-telegram-bot.onrender.com/")
+    def test_health_check_returns_200(self):
+        response = self.fetch("/")
+        assert response.code == HTTPStatus.OK
+        assert response.body == b"Finwatch Active"
 
-    mock_urlopen.assert_called_once_with(
-        "https://finwatch-telegram-bot.onrender.com/",
-        timeout=10,
+    def test_webhook_rejects_invalid_secret(self):
+        response = self.fetch(
+            "/webhook",
+            method="POST",
+            body=json.dumps({"update_id": 1}),
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wrong-secret"},
+        )
+        assert response.code == HTTPStatus.FORBIDDEN
+        self.mock_app.update_queue.put.assert_not_called()
+
+    def test_webhook_rejects_invalid_json(self):
+        response = self.fetch(
+            "/webhook",
+            method="POST",
+            body=b"{not-json",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "test-secret"},
+        )
+        assert response.code == HTTPStatus.BAD_REQUEST
+
+    def test_webhook_enqueues_valid_update(self):
+        payload = {
+            "update_id": 1001,
+            "message": {
+                "message_id": 42,
+                "date": 1700000000,
+                "chat": {"id": 12345, "type": "private"},
+                "text": "hello",
+            },
+        }
+        response = self.fetch(
+            "/webhook",
+            method="POST",
+            body=json.dumps(payload),
+            headers={"X-Telegram-Bot-Api-Secret-Token": "test-secret"},
+        )
+        assert response.code == HTTPStatus.OK
+        self.mock_app.update_queue.put.assert_awaited_once()
+        enqueued = self.mock_app.update_queue.put.call_args[0][0]
+        assert enqueued.update_id == 1001
+
+
+@pytest.mark.asyncio
+async def test_run_webhook_server_registers_webhook_without_dropping_updates(monkeypatch):
+    mock_app = MagicMock()
+    mock_app.initialize = AsyncMock()
+    mock_app.start = AsyncMock()
+    mock_app.stop = AsyncMock()
+    mock_app.shutdown = AsyncMock()
+    mock_app.bot = MagicMock()
+    mock_app.bot.set_webhook = AsyncMock()
+
+    mock_server = MagicMock()
+    mock_server.close_all_connections = AsyncMock()
+
+    stop_event = MagicMock()
+    stop_event.wait = AsyncMock(return_value=None)
+
+    monkeypatch.setattr("bot.main.tornado.httpserver.HTTPServer", lambda app: mock_server)
+    monkeypatch.setattr("bot.main.asyncio.Event", lambda: stop_event)
+
+    await run_webhook_server(
+        mock_app,
+        webhook_base_url="https://finwatch-telegram-bot.onrender.com/",
+        port=10000,
+        secret_token="my-secret",
     )
 
-
-@pytest.mark.asyncio
-async def test_keep_service_awake_pings_every_twelve_minutes():
-    sleep = AsyncMock()
-
-    async def cancel_after_ping(function, url):
-        assert function.__name__ == "ping_health_endpoint"
-        assert url == "https://finwatch-telegram-bot.onrender.com/"
-        raise asyncio.CancelledError
-
-    with patch("bot.main.asyncio.sleep", sleep), patch(
-        "bot.main.asyncio.to_thread",
-        side_effect=cancel_after_ping,
-    ):
-        with pytest.raises(asyncio.CancelledError):
-            await keep_service_awake("https://finwatch-telegram-bot.onrender.com/")
-
-    sleep.assert_awaited_once_with(KEEP_ALIVE_INTERVAL_SECONDS)
-    assert KEEP_ALIVE_INTERVAL_SECONDS == 12 * 60
+    mock_app.initialize.assert_awaited_once()
+    mock_app.start.assert_awaited_once()
+    mock_server.listen.assert_called_once_with(10000, address="0.0.0.0")
+    mock_app.bot.set_webhook.assert_awaited_once_with(
+        url="https://finwatch-telegram-bot.onrender.com/webhook",
+        secret_token="my-secret",
+        drop_pending_updates=False,
+    )
+    mock_server.stop.assert_called_once()
+    mock_server.close_all_connections.assert_awaited_once()
+    mock_app.stop.assert_awaited_once()
+    mock_app.shutdown.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_post_init_schedules_render_keep_alive(monkeypatch):
-    external_url = "https://finwatch-telegram-bot.onrender.com"
-    monkeypatch.setenv("PORT", "10000")
-    monkeypatch.setenv("RENDER_EXTERNAL_URL", external_url)
-    application = MagicMock()
-
-    async def fake_keep_service_awake(url):
-        pass
-
-    with patch("bot.main.asyncio.create_task") as create_server_task, patch(
-        "bot.main.keep_service_awake",
-        side_effect=fake_keep_service_awake,
-    ) as create_keep_alive_task:
-        await post_init(application)
-
-    create_server_task.assert_called_once()
-    create_server_task.call_args.args[0].close()
-    create_keep_alive_task.assert_called_once_with(external_url + "/")
-    application.create_task.assert_called_once()
-    assert application.create_task.call_args.kwargs["name"] == "render-keep-alive"
-    application.create_task.call_args.args[0].close()
+def test_config_webhook_url_uses_render_external_url(monkeypatch):
+    monkeypatch.setattr(Config, "WEBHOOK_URL", "")
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://finwatch-telegram-bot.onrender.com/")
+    assert Config.get_webhook_url() == "https://finwatch-telegram-bot.onrender.com"

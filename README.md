@@ -118,7 +118,7 @@ This repo contains a pre-configured [`render.yaml`](./render.yaml) blueprint:
    - `GOOGLE_SERVICE_ACCOUNT_JSON`: Paste the entire content of `credentials.json` as a single-line JSON string.
 6. Click **Apply**. Render will build and deploy the bot.
 
-On Render, the bot requests its own health endpoint every 12 minutes to help prevent a Free web service from spinning down due to inactivity. Render provides the service URL automatically. Keeping a Free service active consumes its monthly instance hours; upgrading to a paid instance is the reliable way to avoid Free-plan spin-down.
+On Render, `RENDER_EXTERNAL_URL` is provided automatically, so the bot starts in **webhook mode** (`POST /webhook` for Telegram updates, `GET /` for Render health checks). When the Free service is asleep, incoming Telegram webhook requests wake it up automatically and Telegram retries delivery during cold starts. For local development without `WEBHOOK_URL`, the bot falls back to polling mode.
 
 ---
 

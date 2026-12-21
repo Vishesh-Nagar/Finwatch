@@ -1,11 +1,14 @@
 import asyncio
+import hmac
 import io
+import json
 import logging
-import os
+import signal
+from http import HTTPStatus
 from typing import Optional
-from urllib.error import URLError
-from urllib.request import urlopen
 
+import tornado.httpserver
+import tornado.web
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode, ChatAction
 from telegram.error import Conflict
@@ -30,7 +33,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("FinwatchBot")
 
-KEEP_ALIVE_INTERVAL_SECONDS = 12 * 60
+WEBHOOK_PATH = "/webhook"
 
 # Initialize global managers
 session_manager = SessionManager(ttl_seconds=300)
@@ -307,60 +310,98 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         logger.error(f"Error handling follow-up text: {e}")
         await update.message.reply_text(f"❌ Failed to update transaction: {str(e)}")
 
-async def start_health_server(port: int) -> None:
-    """Lightweight HTTP server on $PORT for Render health checks."""
-    async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+class HealthCheckHandler(tornado.web.RequestHandler):
+    """Lightweight HTTP handler on / for Render health checks."""
+
+    async def get(self) -> None:
+        self.set_status(HTTPStatus.OK)
+        self.set_header("Content-Type", "text/plain; charset=utf-8")
+        self.finish("Finwatch Active")
+
+
+class TelegramWebhookHandler(tornado.web.RequestHandler):
+    """Receives Telegram webhook POSTs and enqueues updates for async processing."""
+
+    def initialize(self, bot_app: Application, secret_token: Optional[str] = None) -> None:
+        self.bot_app = bot_app
+        self.secret_token = secret_token
+
+    async def post(self) -> None:
+        if self.secret_token:
+            header_token = self.request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+            if not hmac.compare_digest(header_token, self.secret_token):
+                self.set_status(HTTPStatus.FORBIDDEN)
+                self.finish("Forbidden")
+                return
+
         try:
-            await reader.readline()
-            response = (
-                b"HTTP/1.1 200 OK\r\n"
-                b"Content-Type: text/plain\r\n"
-                b"Content-Length: 15\r\n\r\n"
-                b"Finwatch Active"
-            )
-            writer.write(response)
-            await writer.drain()
-            writer.close()
-            await writer.wait_closed()
-        except Exception as e:
-            logger.debug(f"Health check error: {e}")
+            data = json.loads(self.request.body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self.set_status(HTTPStatus.BAD_REQUEST)
+            self.finish("Invalid JSON")
+            return
 
-    server = await asyncio.start_server(handle_client, "0.0.0.0", port)
-    logger.info(f"Health check HTTP server active on 0.0.0.0:{port}")
-    async with server:
-        await server.serve_forever()
+        update = Update.de_json(data, self.bot_app.bot)
+        if update is not None:
+            await self.bot_app.update_queue.put(update)
 
-def ping_health_endpoint(url: str) -> None:
-    with urlopen(url, timeout=10) as response:
-        if response.status != 200:
-            raise URLError(f"Health endpoint returned HTTP {response.status}")
+        self.set_status(HTTPStatus.OK)
+        self.finish("OK")
 
-async def keep_service_awake(url: str) -> None:
-    while True:
-        await asyncio.sleep(KEEP_ALIVE_INTERVAL_SECONDS)
+
+def create_webhook_app(
+    application: Application,
+    secret_token: Optional[str] = None,
+) -> tornado.web.Application:
+    """Builds the Tornado app serving both Render health checks and Telegram webhooks."""
+    return tornado.web.Application(
+        [
+            (r"/", HealthCheckHandler),
+            (
+                rf"{WEBHOOK_PATH}/?",
+                TelegramWebhookHandler,
+                {"bot_app": application, "secret_token": secret_token},
+            ),
+        ]
+    )
+
+
+async def run_webhook_server(
+    application: Application,
+    webhook_base_url: str,
+    port: int,
+    secret_token: Optional[str] = None,
+) -> None:
+    """Runs the bot in webhook mode with an integrated health-check endpoint."""
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            await asyncio.to_thread(ping_health_endpoint, url)
-            logger.debug("Render keep-alive request succeeded.")
-        except (OSError, TimeoutError, URLError) as e:
-            logger.warning("Render keep-alive request to %s failed: %s", url, e)
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
 
-async def post_init(application: Application) -> None:
-    """Spawns HTTP health server if PORT environment variable is provided."""
-    port_env = os.getenv("PORT")
-    if port_env and port_env.strip().isdigit():
-        port = int(port_env.strip())
-        asyncio.create_task(start_health_server(port))
+    await application.initialize()
+    await application.start()
 
-    external_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
-    if external_url:
-        application.create_task(
-            keep_service_awake(external_url.rstrip("/") + "/"),
-            name="render-keep-alive",
-        )
-        logger.info(
-            "Render keep-alive enabled; pinging the service every %d minutes.",
-            KEEP_ALIVE_INTERVAL_SECONDS // 60,
-        )
+    server = tornado.httpserver.HTTPServer(create_webhook_app(application, secret_token))
+    server.listen(port, address="0.0.0.0")
+
+    webhook_endpoint = f"{webhook_base_url.rstrip('/')}{WEBHOOK_PATH}"
+    await application.bot.set_webhook(
+        url=webhook_endpoint,
+        secret_token=secret_token,
+        drop_pending_updates=False,
+    )
+    logger.info("Telegram webhook registered at %s (listening on 0.0.0.0:%d)", webhook_endpoint, port)
+
+    try:
+        await stop_event.wait()
+    finally:
+        server.stop()
+        await server.close_all_connections()
+        await application.stop()
+        await application.shutdown()
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Logs Telegram errors cleanly, suppressing noisy tracebacks for transient deploy Conflicts."""
@@ -381,7 +422,7 @@ def main() -> None:
         return
 
     logger.info("Starting Finwatch Telegram Bot...")
-    app = Application.builder().token(token).post_init(post_init).build()
+    app = Application.builder().token(token).build()
 
     # Commands
     app.add_handler(CommandHandler("start", cmd_start))
@@ -397,9 +438,16 @@ def main() -> None:
     # Errors
     app.add_error_handler(error_handler)
 
-    # Start long-polling
-    logger.info("Bot is running in polling mode. Press Ctrl+C to stop.")
-    app.run_polling(drop_pending_updates=True)
+    webhook_base_url = Config.get_webhook_url()
+    if webhook_base_url:
+        port = Config.get_port()
+        secret_token = Config.get_webhook_secret()
+        logger.info("Starting Finwatch in webhook mode on port %d...", port)
+        asyncio.run(run_webhook_server(app, webhook_base_url, port, secret_token))
+    else:
+        # Local development fallback: long-polling without dropping queued updates
+        logger.info("Bot is running in polling mode. Press Ctrl+C to stop.")
+        app.run_polling(drop_pending_updates=False)
 
 if __name__ == "__main__":
     main()

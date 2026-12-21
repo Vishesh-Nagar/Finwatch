@@ -25,5 +25,5 @@ USER appuser
 # Expose port for health check
 EXPOSE 10000
 
-# Run bot in polling mode
+# Run bot (webhook mode when WEBHOOK_URL/RENDER_EXTERNAL_URL is set, else polling)
 CMD ["python", "-m", "bot.main"]

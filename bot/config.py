@@ -18,6 +18,30 @@ class Config:
     # Comma-separated list of Telegram user IDs
     ALLOWED_USER_IDS_RAW: str = os.getenv("ALLOWED_TELEGRAM_USER_IDS", "").strip()
 
+    # Webhook settings (falls back to RENDER_EXTERNAL_URL on Render)
+    WEBHOOK_URL: str = os.getenv("WEBHOOK_URL", "").strip()
+    TELEGRAM_WEBHOOK_SECRET: str = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+
+    @classmethod
+    def get_webhook_url(cls) -> str:
+        """Returns the public base URL for webhooks, or empty string for polling mode."""
+        url = cls.WEBHOOK_URL or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+        return url.rstrip("/")
+
+    @classmethod
+    def get_webhook_secret(cls) -> Optional[str]:
+        """Returns the configured webhook secret token, if any."""
+        secret = cls.TELEGRAM_WEBHOOK_SECRET or os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+        return secret or None
+
+    @classmethod
+    def get_port(cls, default: int = 10000) -> int:
+        """Returns the HTTP port to bind on."""
+        port_env = os.getenv("PORT", "").strip()
+        if port_env.isdigit():
+            return int(port_env)
+        return default
+
     @classmethod
     def get_allowed_user_ids(cls) -> Set[int]:
         if not cls.ALLOWED_USER_IDS_RAW:
