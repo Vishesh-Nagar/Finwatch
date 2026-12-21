@@ -1,6 +1,8 @@
 import os
 import json
 import base64
+import hashlib
+import re
 from typing import Set, Optional, Dict, Any
 from dotenv import load_dotenv
 
@@ -30,9 +32,13 @@ class Config:
 
     @classmethod
     def get_webhook_secret(cls) -> Optional[str]:
-        """Returns the configured webhook secret token, if any."""
+        """Returns a Telegram-safe webhook secret token (A-Za-z0-9_-, max 256 chars)."""
         secret = cls.TELEGRAM_WEBHOOK_SECRET or os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
-        return secret or None
+        if not secret:
+            return None
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret):
+            return secret
+        return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
     @classmethod
     def get_port(cls, default: int = 10000) -> int:

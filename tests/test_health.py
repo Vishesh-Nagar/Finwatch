@@ -109,3 +109,15 @@ def test_config_webhook_url_uses_render_external_url(monkeypatch):
     monkeypatch.setattr(Config, "WEBHOOK_URL", "")
     monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://finwatch-telegram-bot.onrender.com/")
     assert Config.get_webhook_url() == "https://finwatch-telegram-bot.onrender.com"
+
+
+def test_config_webhook_secret_normalizes_illegal_chars(monkeypatch):
+    monkeypatch.setattr(Config, "TELEGRAM_WEBHOOK_SECRET", "abc+def/ghi==")
+    normalized = Config.get_webhook_secret()
+    assert normalized is not None
+    assert len(normalized) == 64
+    assert normalized.isalnum()
+    assert normalized == Config.get_webhook_secret()
+
+    monkeypatch.setattr(Config, "TELEGRAM_WEBHOOK_SECRET", "valid_Secret-123")
+    assert Config.get_webhook_secret() == "valid_Secret-123"
