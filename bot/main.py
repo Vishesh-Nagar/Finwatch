@@ -310,13 +310,145 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         logger.error(f"Error handling follow-up text: {e}")
         await update.message.reply_text(f"❌ Failed to update transaction: {str(e)}")
 
+HEALTH_PAGE_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Finwatch · Active</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --card: #121826;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #10b981;
+      --accent-glow: rgba(16, 185, 129, 0.25);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(600px circle at 20% 20%, rgba(16, 185, 129, 0.12), transparent 50%),
+        radial-gradient(500px circle at 80% 80%, rgba(59, 130, 246, 0.10), transparent 50%),
+        var(--bg);
+      color: var(--text);
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #052e16;
+      font-weight: 800;
+      font-size: 1rem;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: #6ee7b7;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px var(--accent-glow);
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 var(--accent-glow); }
+      50% { box-shadow: 0 0 0 6px transparent; }
+    }
+    .desc {
+      color: var(--muted);
+      font-size: 0.92rem;
+      line-height: 1.5;
+      margin-bottom: 22px;
+    }
+    .meta {
+      border-top: 1px solid var(--border);
+      padding-top: 16px;
+      display: grid;
+      gap: 10px;
+      font-size: 0.85rem;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .label { color: var(--muted); }
+    .val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="header">
+      <div class="brand">
+        <div class="logo">F</div>
+        <span>Finwatch</span>
+      </div>
+      <span class="badge"><span class="dot"></span>Finwatch Active</span>
+    </div>
+    <p class="desc">Telegram receipt &amp; expense tracker powered by Gemini Vision and Google Sheets.</p>
+    <div class="meta">
+      <div class="row"><span class="label">Service</span><span class="val">Online</span></div>
+      <div class="row"><span class="label">Mode</span><span class="val">Webhook</span></div>
+      <div class="row"><span class="label">Health</span><span class="val">200 OK</span></div>
+    </div>
+  </main>
+</body>
+</html>
+"""
+
+
 class HealthCheckHandler(tornado.web.RequestHandler):
     """Lightweight HTTP handler on / for Render health checks."""
 
     async def get(self) -> None:
         self.set_status(HTTPStatus.OK)
-        self.set_header("Content-Type", "text/plain; charset=utf-8")
-        self.finish("Finwatch Active")
+        self.set_header("Content-Type", "text/html; charset=utf-8")
+        self.finish(HEALTH_PAGE_HTML)
 
 
 class TelegramWebhookHandler(tornado.web.RequestHandler):

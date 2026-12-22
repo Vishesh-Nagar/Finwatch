@@ -22,7 +22,8 @@ class TestWebhookAndHealthEndpoints(AsyncHTTPTestCase):
     def test_health_check_returns_200(self):
         response = self.fetch("/")
         assert response.code == HTTPStatus.OK
-        assert response.body == b"Finwatch Active"
+        assert response.headers.get("Content-Type", "").startswith("text/html")
+        assert b"Finwatch Active" in response.body
 
     def test_webhook_rejects_invalid_secret(self):
         response = self.fetch(
