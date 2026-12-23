@@ -11,7 +11,7 @@ import tornado.httpserver
 import tornado.web
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode, ChatAction
-from telegram.error import Conflict
+from telegram.error import Conflict, NetworkError
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -164,14 +164,20 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     msg = update.message
     caption = msg.caption or ""
     
-    # Indicate bot is processing
-    await context.bot.send_chat_action(chat_id=msg.chat_id, action=ChatAction.TYPING)
-    status_msg = await msg.reply_text("⏳ Analyzing payment screenshot with Gemini Vision...")
+    # Indicate bot is processing (non-fatal if Telegram API has a transient blip)
+    try:
+        await context.bot.send_chat_action(chat_id=msg.chat_id, action=ChatAction.TYPING)
+    except NetworkError as e:
+        logger.warning("Failed to send typing action (continuing): %s", e)
+
+    status_msg = await _with_network_retry(
+        lambda: msg.reply_text("⏳ Analyzing payment screenshot with Gemini Vision...")
+    )
 
     try:
         # Download highest resolution photo
-        photo_file = await msg.photo[-1].get_file()
-        photo_bytes = await photo_file.download_as_bytearray()
+        photo_file = await _with_network_retry(lambda: msg.photo[-1].get_file())
+        photo_bytes = await _with_network_retry(lambda: photo_file.download_as_bytearray())
 
         # Parse with Gemini Vision
         details: TransactionDetails = parse_receipt_gemini(
@@ -535,6 +541,19 @@ async def run_webhook_server(
         await application.stop()
         await application.shutdown()
 
+async def _with_network_retry(call, retries: int = 2, base_delay: float = 0.75):
+    """Retries transient Telegram NetworkError calls with short exponential backoff."""
+    for attempt in range(retries + 1):
+        try:
+            return await call()
+        except NetworkError as e:
+            if attempt >= retries:
+                raise
+            delay = base_delay * (2 ** attempt)
+            logger.warning("Transient Telegram network error (retrying in %.2fs): %s", delay, e)
+            await asyncio.sleep(delay)
+
+
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Logs Telegram errors cleanly, suppressing noisy tracebacks for transient deploy Conflicts."""
     if isinstance(context.error, Conflict):
@@ -542,6 +561,9 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
             "Telegram polling conflict (another instance active or deploy overlap): %s",
             context.error,
         )
+        return
+    if isinstance(context.error, NetworkError):
+        logger.warning("Transient Telegram network error: %s", context.error)
         return
     logger.error("Unhandled Telegram bot error:", exc_info=context.error)
 
